@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Gráficas e intervalos creciente/decreciente</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <!-- Plotly CDN -->
+  <script src="https://cdn.plot.ly/plotly-2.26.1.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 16px; background:#f7f7f7; }
+    h1 { margin-bottom: 6px; }
+    #controls { display:flex; gap:12px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+    select, button { padding:8px 10px; font-size:14px; }
+    #info { margin-top:10px; background:#fff; padding:10px; border-radius:6px; box-shadow:0 1px 4px rgba(0,0,0,0.08); }
+    .badge { font-weight:600; color:#333; }
+    #plot { width:100%; max-width:920px; height:520px; margin-top:12px; background:#fff; border-radius:6px; padding:8px; box-shadow:0 2px 8px rgba(0,0,0,0.06); }
+    #subplot { width:100%; max-width:920px; height:220px; margin-top:12px; background:#fff; border-radius:6px; padding:8px; box-shadow:0 2px 8px rgba(0,0,0,0.06); }
+    code { background:#eee; padding:2px 6px; border-radius:4px; }
+  </style>
+</head>
+<body>
+  <h1>Gráficas e intervalos (criterio de la primera derivada)</h1>
+  <div id="controls">
+    <label for="funcSelect">Elige la función:</label>
+    <select id="funcSelect"></select>
+    <button id="btnPlot">Graficar</button>
+    <button id="btnDownload">Descargar PNG</button>
+    <label style="margin-left:12px;">
+      Zoom (rango x): 
+      <input id="rangeInput" type="text" value="-6,6" style="width:120px; margin-left:6px;">
+    </label>
+  </div>
+
+  <div id="plot"></div>
+  <div id="subplot"></div>
+
+  <div id="info">
+    <p><span class="badge">Puntos críticos:</span> se muestran marcados en rojo y con línea vertical discontinua.</p>
+    <p><span class="badge">Creciente / Decreciente:</span> se indica el listado de intervalos basados en el signo de la derivada (evaluado numéricamente en subintervalos entre puntos críticos).</p>
+  </div>
+
+<script>
+/*
+Funciones definidas: cada entrada tiene:
+ - name: texto
+ - f(x): función
+ - fp(x): derivada
+ - domain: [a,b] rango por defecto al graficar
+ - crit: lista de puntos críticos conocidos (numéricos o expressions)
+*/
+const funcs = [
+  {name: "f(x) = x^3 - 3 x^2 + 2", 
+   f: x => Math.pow(x,3) - 3*Math.pow(x,2) + 2,
+   fp: x => 3*Math.pow(x,2) - 6*x,
+   domain: [-4,4],
+   crit: [0, 2]},
+  {name: "f(x) = 2 x^4 - 4 x^2",
+   f: x => 2*Math.pow(x,4) - 4*Math.pow(x,2),
+   fp: x => 8*Math.pow(x,3) - 8*x,
+   domain: [-3,3],
+   crit: [-1, 0, 1]},
+  {name: "f(x) = x e^{-x}",
+   f: x => x*Math.exp(-x),
+   fp: x => Math.exp(-x)*(1 - x),
+   domain: [-2,6],
+   crit: [1]},
+  {name: "f(x) = ln(x^2 + 1)",
+   f: x => Math.log(x*x + 1),
+   fp: x => (2*x)/(x*x + 1),
+   domain: [-6,6],
+   crit: [0]},
+  {name: "f(x) = x / (x^2 + 1)",
+   f: x => x / (x*x + 1),
+   fp: x => (1 - x*x)/Math.pow(x*x + 1, 2),
+   domain: [-6,6],
+   crit: [-1, 1]},
+  {name: "f(x) = x^2 e^x",
+   f: x => x*x * Math.exp(x),
+   fp: x => Math.exp(x)*(2*x + x*x),
+   domain: [-4,4],
+   crit: [0, -2]}, // note: x=-2 is a root of 2x+x^2=0 -> x(2+x)=0 => x=0,-2
+  {name: "f(x) = sqrt(x^2 + 1)",
+   f: x => Math.sqrt(x*x + 1),
+   fp: x => x/Math.sqrt(x*x + 1),
+   domain: [-6,6],
+   crit: [0]},
+  {name: "f(x) = -1/(x^2 + 1)",
+   f: x => -1/(x*x + 1),
+   fp: x => 2*x/Math.pow(x*x + 1, 2),
+   domain: [-6,6],
+   crit: [0]},
+  {name: "f(x) = x^3 - 6 x",
+   f: x => Math.pow(x,3) - 6*x,
+   fp: x => 3*Math.pow(x,2) - 6,
+   domain: [-4,4],
+   crit: [ -Math.sqrt(2), Math.sqrt(2) ]},
+  {name: "f(x) = 5 x - ln(x)  (x>0)",
+   f: x => 5*x - Math.log(x),
+   fp: x => 5 - 1/x,
+   domain: [0.05,6],
+   crit: [0.2]} // 1/5 = 0.2
+];
+
+// llenar select
+const sel = document.getElementById('funcSelect');
+funcs.forEach((fn,i) => {
+  const opt = document.createElement('option');
+  opt.value = i;
+  opt.innerText = `${i+1}. ${fn.name}`;
+  sel.appendChild(opt);
+});
+
+// util: crear vector x equiespaciado
+function linspace(a,b,n=1000){
+  const xs = new Array(n);
+  const step = (b-a)/(n-1);
+  for(let i=0;i<n;i++) xs[i] = a + i*step;
+  return xs;
+}
+
+// evaluar función sobre array
+function evalArray(fun, xs){
+  return xs.map(x => {
+    const v = fun(x);
+    // tratar NaN/Infinito
+    if (!isFinite(v)) return null;
+    return v;
+  });
+}
+
+// dado puntos críticos sortear y devolver intervalos y signo de fp en cada intervalo
+function analyzeIntervals(fp, crits, domain){
+  // incluir extremos domain[0], domain[1]
+  const pts = [domain[0], ...crits.filter(c=>isFinite(c)).sort((a,b)=>a-b), domain[1]];
+  // construir subintervalos (open intervals between pts)
+  const intervals = [];
+  for(let i=0;i<pts.length-1;i++){
+    // escoger un punto de prueba medio (evitar estar justo en crítico)
+    const a = pts[i], b = pts[i+1];
+    // si intervalo estrecho, tomar punto a + 0.4*(b-a)
+    const test = a + 0.4*(b-a);
+    const val = fp(test);
+    const sign = (val > 0) ? "creciente" : (val < 0) ? "decreciente" : "constante/critico";
+    intervals.push({interval: [a,b], testPoint: test, fpAtTest: val, sign});
+  }
+  return intervals;
+}
+
+// función para dibujar
+function plotFunction(index){
+  const item = funcs[index];
+  // leer rango desde input
+  const rangeInput = document.getElementById('rangeInput').value.trim();
+  let domain = item.domain.slice();
+  if(rangeInput){
+    const parts = rangeInput.split(',').map(s=>parseFloat(s.trim()));
+    if(parts.length===2 && parts.every(p=>isFinite(p))){
+      domain = parts;
+    }
+  }
+
+  // generar x y y
+  const xs = linspace(domain[0], domain[1], 1200);
+  const ys = evalArray(item.f, xs);
+
+  // preparar traza de f(x)
+  const traceF = {
+    x: xs,
+    y: ys,
+    mode: 'lines',
+    name: 'f(x)',
+    line: {width: 2}
+  };
+
+  // puntos críticos (filtramos los que estén en el dominio)
+  const critsInDomain = item.crit.filter(c => isFinite(c) && c > domain[0] - 1e-9 && c < domain[1] + 1e-9);
+  const critXs = [];
+  const critYs = [];
+  critsInDomain.forEach(c => {
+    critXs.push(c);
+    const val = item.f(c);
+    critYs.push(isFinite(val) ? val : null);
+  });
+
+  const traceCrit = {
+    x: critXs,
+    y: critYs,
+    mode: 'markers',
+    name: 'Puntos críticos',
+    marker: {color:'red', size:8, symbol:'x'},
+    hoverinfo: 'x+y'
+  };
+
+  // líneas verticales para puntos críticos
+  const vlines = critXs.map(c => {
+    return {
+      type: 'line',
+      x0: c, x1: c, y0: Math.min(...ys.filter(v=>v!==null)), y1: Math.max(...ys.filter(v=>v!==null)),
+      line: {dash:'dashdot', width:1.2, color:'#888'}
+    };
+  });
+
+  // Análisis de intervalos usando la derivada
+  const intervals = analyzeIntervals(item.fp, critsInDomain, domain);
+  // crear texto con intervalos crec/decrec
+  const crecientes = intervals.filter(it => it.sign === 'creciente').map(it => `(${it.interval[0].toFixed(3)}, ${it.interval[1].toFixed(3)})`);
+  const decrecientes = intervals.filter(it => it.sign === 'decreciente').map(it => `(${it.interval[0].toFixed(3)}, ${it.interval[1].toFixed(3)})`);
+
+  // preparar layout
+  const layout = {
+    title: `${index+1}. ${item.name}`,
+    xaxis: {title: 'x', range: domain},
+    yaxis: {title: 'f(x)'},
+    shapes: vlines,
+    legend: {orientation:'h'}
+  };
+
+  // dibujar principal
+  Plotly.newPlot('plot', [traceF, traceCrit], layout, {responsive:true});
+
+  // traza de la derivada en subplot
+  const xs2 = linspace(domain[0], domain[1], 800);
+  const yfp = evalArray(item.fp, xs2);
+  const traceFp = {
+    x: xs2,
+    y: yfp,
+    mode: 'lines',
+    name: "f'(x)",
+    line: {width:2, dash:'dot'}
+  };
+  const zeroLine = {
+    x: [domain[0], domain[1]],
+    y: [0,0],
+    mode: 'lines',
+    line: {color:'#000', width:1},
+    hoverinfo: 'none'
+  };
+  Plotly.newPlot('subplot', [traceFp, zeroLine], {
+    title: "Derivada f'(x) (cambios de signo => crece/decrece)",
+    xaxis: {range: domain},
+    yaxis: {title: "f'(x)"}
+  }, {responsive:true});
+
+  // mostrar intervalos en info (insertar HTML dentro del div info)
+  const infoDiv = document.getElementById('info');
+  // construir HTML extra con intervalos y puntos
+  let extra = `<hr><p><strong>Puntos críticos dentro del rango mostrado:</strong> ${critsInDomain.length? critsInDomain.map(c=>c.toFixed(4)).join(', '): 'Ninguno'}</p>`;
+  extra += `<p><strong>Intervalos donde f es creciente</strong>: ${crecientes.length? crecientes.join(', ') : 'Ninguno'}</p>`;
+  extra += `<p><strong>Intervalos donde f es decreciente</strong>: ${decrecientes.length? decrecientes.join(', ') : 'Ninguno'}</p>`;
+  extra += `<p><em>Nota:</em> los intervalos se obtuvieron probando el signo de la derivada en subintervalos entre puntos críticos.</p>`;
+  // mantener lo anterior y agregar extra
+  infoDiv.innerHTML = `<p><span class="badge">Puntos críticos:</span> se muestran marcados en rojo y con línea vertical discontinua.</p>
+                       <p><span class="badge">Creciente / Decreciente:</span> se indica el listado de intervalos basados en el signo de la derivada.</p>` + extra;
+}
+
+// inicial: llenar y graficar la primera
+sel.selectedIndex = 0;
+plotFunction(0);
+
+// eventos
+document.getElementById('btnPlot').addEventListener('click', () => {
+  const idx = parseInt(sel.value,10);
+  plotFunction(idx);
+});
+
+// descargar PNG de la gráfica principal (plot)
+document.getElementById('btnDownload').addEventListener('click', () => {
+  Plotly.toImage('plot', {format:'png', width:1200, height:700}).then(function(url){
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `funcion_${parseInt(sel.value,10)+1}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+});
+</script>
+</body>
+</html>
